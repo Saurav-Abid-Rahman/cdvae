@@ -41,7 +41,18 @@ class BaseModule(pl.LightningModule):
         scheduler = hydra.utils.instantiate(
             self.hparams.optim.lr_scheduler, optimizer=opt
         )
-        return {"optimizer": opt, "lr_scheduler": scheduler, "monitor": "val_loss"}
+        #return {"optimizer": opt, "lr_scheduler": scheduler, "monitor": "val_loss"}
+        return {
+        "optimizer": opt,
+        "lr_scheduler": {
+            "scheduler": scheduler,
+            "monitor": "val_loss",         # <-- this is for ReduceLROnPlateau
+            "interval": "epoch",
+            "frequency": 1,
+            "strict": False,
+            }
+        }
+
 
 
 class CrystGNN_Supervise(BaseModule):
@@ -544,6 +555,7 @@ class CDVAE(BaseModule):
             on_epoch=True,
             prog_bar=True,
         )
+        #self.log("val_loss", loss, on_step=False, on_epoch=True, prog_bar=True)
         return loss
 
     def test_step(self, batch: Any, batch_idx: int) -> torch.Tensor:
@@ -554,6 +566,84 @@ class CDVAE(BaseModule):
         )
         return loss
 
+    # def compute_stats(self, batch, outputs, prefix):
+    #     num_atom_loss = outputs['num_atom_loss']
+    #     lattice_loss = outputs['lattice_loss']
+    #     coord_loss = outputs['coord_loss']
+    #     type_loss = outputs['type_loss']
+    #     kld_loss = outputs['kld_loss']
+    #     composition_loss = outputs['composition_loss']
+    #     property_loss = outputs['property_loss']
+
+    #     full_loss = (
+    #         self.hparams.cost_natom * num_atom_loss +
+    #         self.hparams.cost_lattice * lattice_loss +
+    #         self.hparams.cost_coord * coord_loss +
+    #         self.hparams.cost_type * type_loss +
+    #         self.hparams.beta * kld_loss +
+    #         self.hparams.cost_composition * composition_loss +
+    #         self.hparams.cost_property * property_loss)
+
+    #     log_dict = {
+    #         f'{prefix}_full_loss': full_loss,
+    #         f'{prefix}_natom_loss': num_atom_loss,
+    #         f'{prefix}_lattice_loss': lattice_loss,
+    #         f'{prefix}_coord_loss': coord_loss,
+    #         f'{prefix}_type_loss': type_loss,
+    #         f'{prefix}_kld_loss': kld_loss,
+    #         f'{prefix}_composition_loss': composition_loss,
+    #     }
+
+    #     if prefix != 'train':
+    #         # validation/test loss only has coord and type
+    #         reduced_loss = (
+    #             self.hparams.cost_coord * coord_loss +
+    #             self.hparams.cost_type * type_loss)
+    #         log_dict[f'{prefix}_loss'] = reduced_loss #bug fix
+    #         log_dict[f'{prefix}_property_loss'] = property_loss
+    #         log_dict[f'{prefix}_full_loss'] = full_loss 
+    #         # evaluate num_atom prediction.
+    #         pred_num_atoms = outputs['pred_num_atoms'].argmax(dim=-1)
+    #         num_atom_accuracy = (
+    #             pred_num_atoms == batch.num_atoms).sum() / batch.num_graphs
+
+    #         # evalute lattice prediction.
+    #         pred_lengths_and_angles = outputs['pred_lengths_and_angles']
+    #         scaled_preds = self.lattice_scaler.inverse_transform(
+    #             pred_lengths_and_angles)
+    #         pred_lengths = scaled_preds[:, :3]
+    #         pred_angles = scaled_preds[:, 3:]
+
+    #         if self.hparams.data.lattice_scale_method == 'scale_length':
+    #             pred_lengths = pred_lengths * \
+    #                 batch.num_atoms.view(-1, 1).float()**(1/3)
+    #         lengths_mard = mard(batch.lengths, pred_lengths)
+    #         angles_mae = torch.mean(torch.abs(pred_angles - batch.angles))
+
+    #         pred_volumes = lengths_angles_to_volume(pred_lengths, pred_angles)
+    #         true_volumes = lengths_angles_to_volume(
+    #             batch.lengths, batch.angles)
+    #         volumes_mard = mard(true_volumes, pred_volumes)
+
+    #         # evaluate atom type prediction.
+    #         pred_atom_types = outputs['pred_atom_types']
+    #         target_atom_types = outputs['target_atom_types']
+    #         type_accuracy = pred_atom_types.argmax(
+    #             dim=-1) == (target_atom_types - 1)
+    #         type_accuracy = scatter(type_accuracy.float(
+    #         ), batch.batch, dim=0, reduce='mean').mean()
+
+    #         log_dict.update({
+    #             # f'{prefix}_loss': loss,
+    #             # f'{prefix}_property_loss': property_loss,
+    #             f'{prefix}_natom_accuracy': num_atom_accuracy,
+    #             f'{prefix}_lengths_mard': lengths_mard,
+    #             f'{prefix}_angles_mae': angles_mae,
+    #             f'{prefix}_volumes_mard': volumes_mard,
+    #             f'{prefix}_type_accuracy': type_accuracy,
+    #         })
+    #         return log_dict, full_loss #bug fix
+    #     return log_dict, full_loss
     def compute_stats(self, batch, outputs, prefix):
         num_atom_loss = outputs['num_atom_loss']
         lattice_loss = outputs['lattice_loss']
@@ -563,65 +653,63 @@ class CDVAE(BaseModule):
         composition_loss = outputs['composition_loss']
         property_loss = outputs['property_loss']
 
-        loss = (
-            self.hparams.cost_natom * num_atom_loss +
-            self.hparams.cost_lattice * lattice_loss +
-            self.hparams.cost_coord * coord_loss +
-            self.hparams.cost_type * type_loss +
-            self.hparams.beta * kld_loss +
-            self.hparams.cost_composition * composition_loss +
-            self.hparams.cost_property * property_loss)
+        # Full loss (used for training + monitoring)
+        full_loss = (
+        self.hparams.cost_natom * num_atom_loss +
+        self.hparams.cost_lattice * lattice_loss +
+        self.hparams.cost_coord * coord_loss +
+        self.hparams.cost_type * type_loss +
+        self.hparams.beta * kld_loss +
+        self.hparams.cost_composition * composition_loss +
+        self.hparams.cost_property * property_loss
+        )
 
         log_dict = {
-            f'{prefix}_loss': loss,
-            f'{prefix}_natom_loss': num_atom_loss,
-            f'{prefix}_lattice_loss': lattice_loss,
-            f'{prefix}_coord_loss': coord_loss,
-            f'{prefix}_type_loss': type_loss,
-            f'{prefix}_kld_loss': kld_loss,
-            f'{prefix}_composition_loss': composition_loss,
+        f'{prefix}_full_loss': full_loss,
+        f'{prefix}_natom_loss': num_atom_loss,
+        f'{prefix}_lattice_loss': lattice_loss,
+        f'{prefix}_coord_loss': coord_loss,
+        f'{prefix}_type_loss': type_loss,
+        f'{prefix}_kld_loss': kld_loss,
+        f'{prefix}_composition_loss': composition_loss,
         }
 
+        # Validation/test use reduced loss for reporting, but log both
         if prefix != 'train':
-            # validation/test loss only has coord and type
-            loss = (
+            reduced_loss = (
                 self.hparams.cost_coord * coord_loss +
-                self.hparams.cost_type * type_loss)
+                self.hparams.cost_type * type_loss
+            )
 
-            # evaluate num_atom prediction.
+            log_dict[f'{prefix}_loss'] = reduced_loss
+            log_dict[f'{prefix}_property_loss'] = property_loss
+            log_dict[f'{prefix}_full_loss'] = full_loss  # to preserve val_loss for LR scheduling
+
+            # --- Metrics ---
             pred_num_atoms = outputs['pred_num_atoms'].argmax(dim=-1)
             num_atom_accuracy = (
                 pred_num_atoms == batch.num_atoms).sum() / batch.num_graphs
 
-            # evalute lattice prediction.
             pred_lengths_and_angles = outputs['pred_lengths_and_angles']
-            scaled_preds = self.lattice_scaler.inverse_transform(
-                pred_lengths_and_angles)
+            scaled_preds = self.lattice_scaler.inverse_transform(pred_lengths_and_angles)
             pred_lengths = scaled_preds[:, :3]
             pred_angles = scaled_preds[:, 3:]
 
             if self.hparams.data.lattice_scale_method == 'scale_length':
-                pred_lengths = pred_lengths * \
-                    batch.num_atoms.view(-1, 1).float()**(1/3)
+                pred_lengths = pred_lengths * batch.num_atoms.view(-1, 1).float()**(1/3)
+
             lengths_mard = mard(batch.lengths, pred_lengths)
             angles_mae = torch.mean(torch.abs(pred_angles - batch.angles))
-
             pred_volumes = lengths_angles_to_volume(pred_lengths, pred_angles)
-            true_volumes = lengths_angles_to_volume(
-                batch.lengths, batch.angles)
+            true_volumes = lengths_angles_to_volume(batch.lengths, batch.angles)
             volumes_mard = mard(true_volumes, pred_volumes)
 
-            # evaluate atom type prediction.
             pred_atom_types = outputs['pred_atom_types']
             target_atom_types = outputs['target_atom_types']
-            type_accuracy = pred_atom_types.argmax(
-                dim=-1) == (target_atom_types - 1)
-            type_accuracy = scatter(type_accuracy.float(
-            ), batch.batch, dim=0, reduce='mean').mean()
+            type_accuracy = pred_atom_types.argmax(dim=-1) == (target_atom_types - 1)
+            type_accuracy = scatter(type_accuracy.float(), batch.batch, dim=0, reduce='mean').mean()
 
             log_dict.update({
-                f'{prefix}_loss': loss,
-                f'{prefix}_property_loss': property_loss,
                 f'{prefix}_natom_accuracy': num_atom_accuracy,
                 f'{prefix}_lengths_mard': lengths_mard,
                 f'{prefix}_angles_mae': angles_mae,
@@ -629,7 +717,11 @@ class CDVAE(BaseModule):
                 f'{prefix}_type_accuracy': type_accuracy,
             })
 
-        return log_dict, loss
+        # Return both full_loss and reduced_loss separately
+            return log_dict, reduced_loss  # <<-- RETURN reduced_loss so that scheduler can access 'val_loss'
+
+        return log_dict, full_loss
+
 
 
 @hydra.main(config_path=str(PROJECT_ROOT / "conf"), config_name="default")

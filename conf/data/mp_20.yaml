@@ -26,7 +26,7 @@ datamodule:
     train:
       _target_: cdvae.pl_data.dataset.CrystDataset
       name: Formation energy train
-      path: ${data.root_path}/train.csv
+      path: ${data.root_path}/train.csv #train_256
       prop: ${data.prop}
       niggli: ${data.niggli}
       primitive: ${data.primitive}
