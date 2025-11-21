@@ -4,6 +4,13 @@ import os
 import json
 
 import numpy as np
+if not hasattr(np, "float"):   np.float   = float   # noqa
+if not hasattr(np, "int"):     np.int     = int     # noqa
+if not hasattr(np, "bool"):    np.bool    = bool    # noqa
+if not hasattr(np, "object"):  np.object  = object  # noqa
+if not hasattr(np, "complex"): np.complex = complex # noqa
+if not hasattr(np, "str"):     np.str     = str     # noqa
+
 from pathlib import Path
 from tqdm import tqdm
 from p_tqdm import p_map
@@ -187,10 +194,12 @@ class GenEval(object):
 
     def get_prop_wdist(self):
         if self.eval_model_name is not None:
+            import torch
+            device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
             pred_props = prop_model_eval(self.eval_model_name, [
-                                         c.dict for c in self.valid_samples])
+                                         c.dict for c in self.valid_samples], device=device)
             gt_props = prop_model_eval(self.eval_model_name, [
-                                       c.dict for c in self.gt_crys])
+                                       c.dict for c in self.gt_crys], device=device)
             wdist_prop = wasserstein_distance(pred_props, gt_props)
             return {'wdist_prop': wdist_prop}
         else:

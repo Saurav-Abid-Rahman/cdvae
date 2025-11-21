@@ -52,29 +52,71 @@ def load_config(model_path):
     return cfg
 
 
-def load_model(model_path, load_data=False, testing=True):
+# def load_model(model_path, load_data=False, testing=True):
+#     with initialize_config_dir(str(model_path)):
+#         cfg = compose(config_name='hparams')
+#         model = hydra.utils.instantiate(
+#             cfg.model,
+#             optim=cfg.optim,
+#             data=cfg.data,
+#             logging=cfg.logging,
+#             _recursive_=False,
+#         )
+#         ckpts = list(model_path.glob('*.ckpt'))
+#         if len(ckpts) > 0:
+#             ckpt_epochs = np.array(
+#                 [int(ckpt.parts[-1].split('-')[0].split('=')[1]) for ckpt in ckpts])
+#             ckpt = str(ckpts[ckpt_epochs.argsort()[-1]])
+#         model = model.load_from_checkpoint(ckpt)
+#         model.lattice_scaler = torch.load(model_path / 'lattice_scaler.pt')
+#         model.scaler = torch.load(model_path / 'prop_scaler.pt')
+
+#         if load_data:
+#             datamodule = hydra.utils.instantiate(
+#                 cfg.data.datamodule, _recursive_=False, scaler_path=model_path
+#             )
+#             if testing:
+#                 datamodule.setup('test')
+#                 test_loader = datamodule.test_dataloader()[0]
+#             else:
+#                 datamodule.setup()
+#                 test_loader = datamodule.val_dataloader()[0]
+#         else:
+#             test_loader = None
+
+#     return model, test_loader, cfg
+def load_model(model_path, load_data=False, testing=True,
+               ckpt_filename=None, metric_key=None, mode='min'):
+    model_path = Path(model_path)
+
     with initialize_config_dir(str(model_path)):
         cfg = compose(config_name='hparams')
-        model = hydra.utils.instantiate(
-            cfg.model,
-            optim=cfg.optim,
-            data=cfg.data,
-            logging=cfg.logging,
-            _recursive_=False,
-        )
+
+        # pick checkpoint (keep your existing logic)
         ckpts = list(model_path.glob('*.ckpt'))
-        if len(ckpts) > 0:
-            ckpt_epochs = np.array(
-                [int(ckpt.parts[-1].split('-')[0].split('=')[1]) for ckpt in ckpts])
-            ckpt = str(ckpts[ckpt_epochs.argsort()[-1]])
-        model = model.load_from_checkpoint(ckpt)
-        model.lattice_scaler = torch.load(model_path / 'lattice_scaler.pt')
-        model.scaler = torch.load(model_path / 'prop_scaler.pt')
+        if not ckpts:
+            raise FileNotFoundError(f"No .ckpt files in {model_path}")
+        if ckpt_filename:
+            ckpt = str((model_path / ckpt_filename).resolve())
+        else:
+            # latest by epoch=...
+            epochs = np.array([int(p.name.split('-')[0].split('=')[1]) for p in ckpts])
+            ckpt = str(ckpts[epochs.argmax()])
+
+        # 👉 call on the CLASS, not an instance
+        model_cls = hydra.utils.get_class(cfg.model._target_)
+        model = model_cls.load_from_checkpoint(ckpt)
+
+        # scalers (if present)
+        lat = model_path / 'lattice_scaler.pt'
+        if lat.exists():
+            model.lattice_scaler = torch.load(lat)
+        prop = model_path / 'prop_scaler.pt'
+        if prop.exists():
+            model.scaler = torch.load(prop)
 
         if load_data:
-            datamodule = hydra.utils.instantiate(
-                cfg.data.datamodule, _recursive_=False, scaler_path=model_path
-            )
+            datamodule = hydra.utils.instantiate(cfg.data.datamodule, _recursive_=False, scaler_path=model_path)
             if testing:
                 datamodule.setup('test')
                 test_loader = datamodule.test_dataloader()[0]
@@ -180,36 +222,80 @@ def get_fp_pdist(fp_array):
     return fp_pdists.mean()
 
 
-def prop_model_eval(eval_model_name, crystal_array_list):
+# def prop_model_eval(eval_model_name, crystal_array_list):
+
+#     model_path = get_model_path(eval_model_name)
+
+#     model, _, _ = load_model(model_path)
+#     cfg = load_config(model_path)
+
+#     dataset = TensorCrystDataset(
+#         crystal_array_list, cfg.data.niggli, cfg.data.primitive,
+#         cfg.data.graph_method, cfg.data.preprocess_workers,
+#         cfg.data.lattice_scale_method)
+
+#     dataset.scaler = model.scaler.copy()
+
+#     loader = DataLoader(
+#         dataset,
+#         shuffle=False,
+#         batch_size=256,
+#         num_workers=0,
+#         worker_init_fn=worker_init_fn)
+
+#     model.eval()
+
+#     all_preds = []
+
+#     for batch in loader:
+#         preds = model(batch)
+#         model.scaler.match_device(preds)
+#         scaled_preds = model.scaler.inverse_transform(preds)
+#         all_preds.append(scaled_preds.detach().cpu().numpy())
+
+#     all_preds = np.concatenate(all_preds, axis=0).squeeze(1)
+#     return all_preds.tolist()
+
+def prop_model_eval(eval_model_name, crystal_array_list, device=None):
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
     model_path = get_model_path(eval_model_name)
-
     model, _, _ = load_model(model_path)
     cfg = load_config(model_path)
 
     dataset = TensorCrystDataset(
         crystal_array_list, cfg.data.niggli, cfg.data.primitive,
         cfg.data.graph_method, cfg.data.preprocess_workers,
-        cfg.data.lattice_scale_method)
+        cfg.data.lattice_scale_method
+    )
+    # keep scaler semantics the same
+    if hasattr(model, "scaler") and model.scaler is not None:
+        dataset.scaler = model.scaler.copy()
 
-    dataset.scaler = model.scaler.copy()
-
+    # pin_memory helps if using CUDA
+    pin_mem = device.type == 'cuda'
     loader = DataLoader(
         dataset,
         shuffle=False,
         batch_size=256,
         num_workers=0,
-        worker_init_fn=worker_init_fn)
+        worker_init_fn=worker_init_fn,
+        pin_memory=pin_mem
+    )
 
-    model.eval()
+    model = model.to(device).eval()
 
     all_preds = []
-
-    for batch in loader:
-        preds = model(batch)
-        model.scaler.match_device(preds)
-        scaled_preds = model.scaler.inverse_transform(preds)
-        all_preds.append(scaled_preds.detach().cpu().numpy())
+    with torch.no_grad():
+        for batch in loader:
+            # move the whole PyG batch (or tensor batch) to the same device
+            batch = batch.to(device)
+            preds = model(batch)
+            # keep scaler on preds' device
+            if hasattr(model, "scaler") and model.scaler is not None:
+                model.scaler.match_device(preds)
+                preds = model.scaler.inverse_transform(preds)
+            all_preds.append(preds.detach().cpu().numpy())
 
     all_preds = np.concatenate(all_preds, axis=0).squeeze(1)
     return all_preds.tolist()
